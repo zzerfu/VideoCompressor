@@ -118,30 +118,40 @@ fn collect_candidate_paths(triple: &str) -> Vec<PathBuf> {
     candidates
 }
 
-/// Resolves the bundled static FFmpeg sidecar path without touching system PATH or network.
-pub fn resolve_ffmpeg_path() -> Result<PathBuf, AppError> {
-    let triple = current_target_triple();
-    let candidates = collect_candidate_paths(triple);
+fn resolve_ffmpeg_from_candidates(
+    triple: &str,
+    candidates: &[PathBuf],
+) -> Result<PathBuf, AppError> {
     let mut searched = Vec::with_capacity(candidates.len());
+    let mut first_non_executable: Option<String> = None;
 
     for candidate in candidates {
         searched.push(candidate.display().to_string());
-        if let Ok(meta) = std::fs::metadata(&candidate) {
+        if let Ok(meta) = std::fs::metadata(candidate) {
             if meta.is_file() && meta.len() > 0 {
-                if !is_file_executable(&candidate) {
-                    return Err(AppError::SidecarNotExecutable {
-                        path: candidate.display().to_string(),
-                    });
+                if is_file_executable(candidate) {
+                    return Ok(candidate.clone());
                 }
-                return Ok(candidate);
+                first_non_executable.get_or_insert_with(|| candidate.display().to_string());
             }
         }
+    }
+
+    if let Some(path) = first_non_executable {
+        return Err(AppError::SidecarNotExecutable { path });
     }
 
     Err(AppError::SidecarMissing {
         target_triple: triple.to_string(),
         searched,
     })
+}
+
+/// Resolves the bundled static FFmpeg sidecar path without touching system PATH or network.
+pub fn resolve_ffmpeg_path() -> Result<PathBuf, AppError> {
+    let triple = current_target_triple();
+    let candidates = collect_candidate_paths(triple);
+    resolve_ffmpeg_from_candidates(triple, &candidates)
 }
 
 /// Creates a `std::process::Command` pointing to the bundled FFmpeg sidecar.
@@ -276,7 +286,7 @@ pub fn inspect_sidecar_status() -> SidecarStatus {
         Ok(path) => (
             true,
             Some(path.display().to_string()),
-            format!("FFmpeg Sidecar 已就绪 ({active_triple})"),
+            format!("本地转码引擎已就绪 ({active_triple})"),
         ),
         Err(err) => (false, None, err.to_string()),
     };
@@ -339,6 +349,59 @@ mod tests {
         let raw = file.to_string_lossy().into_owned();
         let validated = validate_existing_file(&raw).expect("validate unicode emoji path");
         assert_eq!(validated, file);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_non_executable_candidate_and_resolves_later_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = uuid::Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("vc_sidecar_skip_{unique}"));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+
+        let first = dir.join("ffmpeg-nonexec");
+        let second = dir.join("ffmpeg-exec");
+        std::fs::write(&first, b"#!/bin/sh\necho first\n").expect("write first candidate");
+        std::fs::write(&second, b"#!/bin/sh\necho second\n").expect("write second candidate");
+
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 644 first");
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755 second");
+
+        let resolved =
+            resolve_ffmpeg_from_candidates("aarch64-apple-darwin", &[first, second.clone()])
+                .expect("should skip non-executable candidate and resolve second");
+        assert_eq!(resolved, second);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn returns_not_executable_when_no_later_candidate_is_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = uuid::Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("vc_sidecar_noexec_{unique}"));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+
+        let non_exec = dir.join("ffmpeg-nonexec");
+        let missing = dir.join("ffmpeg-missing");
+        std::fs::write(&non_exec, b"binary").expect("write nonexec candidate");
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 644 nonexec");
+
+        let err =
+            resolve_ffmpeg_from_candidates("aarch64-apple-darwin", &[non_exec.clone(), missing])
+                .expect_err("should fail with SidecarNotExecutable");
+        assert!(matches!(
+            err,
+            AppError::SidecarNotExecutable { path } if path == non_exec.display().to_string()
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

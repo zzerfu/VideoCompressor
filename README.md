@@ -35,7 +35,7 @@
 ## 核心特性 (Features)
 
 - **100% 纯本地与离线可用（Air-gapped Ready）**  
-  零视频上传、零云端转码、零遥测上报、零启动联网检查更新。全平台静态编译 `ffmpeg` 二进制通过 Tauri Sidecar (`externalBin`) 随安装包分发，Windows 安装包配置 `webviewInstallMode: skip`，确保彻底离线运行。
+  零视频上传、零云端转码、零遥测上报、零启动联网检查更新。全平台静态编译 `ffmpeg` 二进制通过 Tauri Sidecar (`externalBin`) 随安装包分发，Windows 安装包启用 `webviewInstallMode: offlineInstaller` 并附带启动期 WebView2 运行时检测提示，确保彻底离线可用。
 - **极简包体积：不打包 `ffprobe`**  
   通过执行 `ffmpeg -hide_banner -i <input>` 并以正则解析 `stderr` 输出，直接提取视频时长（微秒级）、真实显示分辨率（自动识别 `displaymatrix` / `rotate` 90°/270° 旋转竖屏视频）、帧率（`fps` / `tbr`）、码率与音视频编码，大幅缩减安装包体积。
 - **跨平台 GPU 硬件加速与无感软编回退**  
@@ -114,8 +114,8 @@ flowchart LR
 
 ### 1. 环境要求
 
-- **Node.js**：`20+`（推荐 LTS）
-- **Rust**：`1.85+`（使用 Rust `2024` Edition，`rustup` + `cargo`）
+- **Node.js**：`20+`（推荐 LTS，仓库根目录 `.nvmrc` 固定为 `22`，已在 `package.json` 声明 `engines`）
+- **Rust**：`1.85+`（使用 Rust `2024` Edition，`rust-toolchain.toml` 锁定工具链并内置 `rustfmt` + `clippy`）
 - **原生构建依赖**：
   - macOS：Xcode Command Line Tools（`xcode-select --install`）
   - Windows：Microsoft C++ Build Tools + WebView2 Runtime
@@ -149,15 +149,27 @@ npm run check:sidecars
 ### 4. 开发运行、测试与打包
 
 ```bash
-# 运行 Rust 单元测试（正则元信息解析、目标体积反推、路径安全校验、进度解析等）
-cd src-tauri && cargo test && cd ..
+# 运行 Rust 格式检查、Clippy 严格检查与单元测试
+cd src-tauri && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test && cd ..
+
+# 运行前端类型检查、ESLint 与 Prettier 检查
+npm run version:check && npm run typecheck && npm run lint && npm run format:check
 
 # 启动 Tauri 桌面开发窗口
 npm run tauri dev
 
-# 构建前端与桌面安装包（会自动执行 check:sidecars --strict）
+# 构建前端与桌面安装包（beforeBuildCommand 会调用 node scripts/ensure-sidecar-perms.mjs --strict）
 npm run tauri build
+
+# 若仅需手动严格检查当前平台 sidecar（注意勿用 npm run check:sidecars --strict，--strict 会被 npm 吞掉）
+npm run check:sidecars:strict
+# 或
+node scripts/ensure-sidecar-perms.mjs --strict
 ```
+
+> **版本同步与离线发布说明**：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 与 `src-tauri/tauri.conf.json` 的版本号通过 [`scripts/sync-version.mjs`](./scripts/sync-version.mjs)（`npm run version:sync <semver>` / `npm run version:check`）统一管理；GitHub Releases 发布工作流会自动依据 tag 对齐版本号，并固定下载已通过 SHA-256 校验的 FFmpeg `9.1` 静态产物。
+>
+> **Asset Protocol 最小权限**：`tauri.conf.json` 中 `assetProtocol.scope.allow` 默认留空（`[]`），所有原片与成品均按文件粒度经后端 `allow_file` 动态授权访问。
 
 ---
 

@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 /// Status of a single target-triple FFmpeg sidecar binary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +44,10 @@ pub struct VideoMetadata {
     pub fps: f64,
     pub video_codec: String,
     pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub audio_stream_count: u32,
+    #[serde(default)]
+    pub audio_channels: Option<u32>,
     pub bitrate_kbps: Option<u32>,
 }
 
@@ -60,9 +68,11 @@ pub enum EncoderKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareCapability {
-    pub preferred_h264: EncoderKind,
+    pub preferred_h264: Option<EncoderKind>,
     pub preferred_hevc: Option<EncoderKind>,
     pub available_encoders: Vec<EncoderKind>,
+    #[serde(default)]
+    pub disabled_encoders: Vec<EncoderKind>,
     pub using_software_fallback: bool,
     pub probe_summary: String,
 }
@@ -96,6 +106,10 @@ pub struct CompressionOptions {
     pub prefer_hardware: bool,
     pub output_dir: Option<String>,
     pub strip_audio: bool,
+    #[serde(default)]
+    pub keep_all_audio_tracks: bool,
+    #[serde(default = "default_true")]
+    pub downmix_stereo: bool,
 }
 
 /// Real-time progress payload emitted from `-progress pipe:1 -nostats`.
@@ -143,6 +157,7 @@ pub struct EncodingPlanPreview {
     pub output_height: u32,
     pub estimated_size_mb: Option<f64>,
     pub summary: String,
+    pub audio_note: Option<String>,
 }
 
 /// Final summary returned when a compression task completes.

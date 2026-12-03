@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Target GitHub Release tag"
+        description: "Target GitHub Release tag (SemVer, e.g. v0.1.1)"
         required: true
-        default: "v0.1.0"
+        default: "v0.1.1"
         type: string
       build_windows:
         description: "Build Windows x64 installer (NSIS + MSI)"
@@ -19,27 +19,41 @@ on:
       build_macos_intel:
         description: "Build macOS Intel (x86_64) DMG"
         required: true
-        default: false
+        default: true
         type: boolean
       build_macos_arm64:
         description: "Build macOS Apple Silicon (aarch64) DMG"
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
   contents: write
+
+# Pin exact immutable upstream FFmpeg 9.1 archives & SHA-256 digests so
+# release builds stay reproducible and resilient to upstream latest-tag jumps.
+env:
+  FFMPEG_PINNED_VERSION: "9.1"
+  FFMPEG_WIN64_URL: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip"
+  FFMPEG_WIN64_ZIP_SHA256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
+  FFMPEG_MACOS_X64_URL: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip"
+  FFMPEG_MACOS_X64_ZIP_SHA256: "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e"
+  FFMPEG_MACOS_X64_BIN_SHA256: "1d6e304464619a50c36dfc9a6a2f08bc124cef7f7901fa66158b9d5df1da9be2"
+  FFMPEG_MACOS_ARM64_URL: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip"
+  FFMPEG_MACOS_ARM64_ZIP_SHA256: "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+  FFMPEG_MACOS_ARM64_BIN_SHA256: "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40"
 
 jobs:
   prepare-release:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_version: ${{ steps.resolve.outputs.release_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure target GitHub Release exists
+      - name: Validate release tag & ensure GitHub Release exists
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -51,7 +65,16 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG (expected SemVer format like v0.2.0)" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_version=$VERSION" >> "$GITHUB_OUTPUT"
+
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "${{ github.sha }}" --title "VideoCompressor $TAG" --generate-notes
           fi
@@ -67,21 +90,26 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: ".nvmrc"
           cache: "npm"
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust pinned toolchain
+        uses: dtolnay/rust-toolchain@master
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
 
+      - name: Sync version manifests to release tag
+        run: |
+          node scripts/sync-version.mjs "${{ needs.prepare-release.outputs.release_version }}"
+          node scripts/sync-version.mjs --check
+
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Download static Windows x64 FFmpeg sidecar (no ffprobe)
+      - name: Download & verify pinned Windows x64 FFmpeg sidecar (no ffprobe)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -90,7 +118,12 @@ jobs:
           $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-win64-extract"
           if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
 
-          curl.exe -fL --retry 3 "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -o $zipPath
+          curl.exe -fL --retry 3 "$env:FFMPEG_WIN64_URL" -o $zipPath
+          $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $env:FFMPEG_WIN64_ZIP_SHA256.ToLowerInvariant()) {
+            throw "Windows FFmpeg zip SHA-256 mismatch! expected=$($env:FFMPEG_WIN64_ZIP_SHA256) actual=$actualSha"
+          }
+
           Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
 
           $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
@@ -103,7 +136,7 @@ jobs:
           Remove-Item -Force $zipPath
           Remove-Item -Recurse -Force $extractDir
 
-          node scripts/ensure-sidecar-perms.mjs --strict
+          npm run check:sidecars:strict
           & $targetBin -version | Select-Object -First 3
 
       - name: Run Rust unit tests on Windows
@@ -141,11 +174,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: ".nvmrc"
           cache: "npm"
 
-      - name: Setup Rust stable toolchain (x86_64-apple-darwin)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust pinned toolchain (x86_64-apple-darwin)
+        uses: dtolnay/rust-toolchain@master
         with:
           targets: x86_64-apple-darwin
 
@@ -154,20 +187,27 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
+      - name: Sync version manifests to release tag
+        run: |
+          node scripts/sync-version.mjs "${{ needs.prepare-release.outputs.release_version }}"
+          node scripts/sync-version.mjs --check
+
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Download static macOS Intel FFmpeg sidecar (no ffprobe)
+      - name: Download & verify pinned macOS Intel FFmpeg sidecar (no ffprobe)
         run: |
           set -euo pipefail
           mkdir -p src-tauri/binaries
-          curl -fL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip" -o /tmp/ffmpeg-x64.zip
+          curl -fL --retry 3 "$FFMPEG_MACOS_X64_URL" -o /tmp/ffmpeg-x64.zip
+          echo "${FFMPEG_MACOS_X64_ZIP_SHA256}  /tmp/ffmpeg-x64.zip" | shasum -a 256 -c -
           unzip -o -j /tmp/ffmpeg-x64.zip ffmpeg -d /tmp/ffmpeg-x64-extract
           mv /tmp/ffmpeg-x64-extract/ffmpeg src-tauri/binaries/ffmpeg-x86_64-apple-darwin
           rm -rf /tmp/ffmpeg-x64.zip /tmp/ffmpeg-x64-extract
+          echo "${FFMPEG_MACOS_X64_BIN_SHA256}  src-tauri/binaries/ffmpeg-x86_64-apple-darwin" | shasum -a 256 -c -
           chmod +x src-tauri/binaries/ffmpeg-x86_64-apple-darwin
           file src-tauri/binaries/ffmpeg-x86_64-apple-darwin
-          TAURI_ENV_TARGET_TRIPLE=x86_64-apple-darwin node scripts/ensure-sidecar-perms.mjs --strict
+          TAURI_ENV_TARGET_TRIPLE=x86_64-apple-darwin npm run check:sidecars:strict
 
       - name: Build macOS Intel Tauri bundle
         env:
@@ -193,11 +233,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: ".nvmrc"
           cache: "npm"
 
-      - name: Setup Rust stable toolchain (aarch64-apple-darwin)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust pinned toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@master
         with:
           targets: aarch64-apple-darwin
 
@@ -206,20 +246,27 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
+      - name: Sync version manifests to release tag
+        run: |
+          node scripts/sync-version.mjs "${{ needs.prepare-release.outputs.release_version }}"
+          node scripts/sync-version.mjs --check
+
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Download static macOS Apple Silicon FFmpeg sidecar (no ffprobe)
+      - name: Download & verify pinned macOS Apple Silicon FFmpeg sidecar (no ffprobe)
         run: |
           set -euo pipefail
           mkdir -p src-tauri/binaries
-          curl -fL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg-arm64.zip
+          curl -fL --retry 3 "$FFMPEG_MACOS_ARM64_URL" -o /tmp/ffmpeg-arm64.zip
+          echo "${FFMPEG_MACOS_ARM64_ZIP_SHA256}  /tmp/ffmpeg-arm64.zip" | shasum -a 256 -c -
           unzip -o -j /tmp/ffmpeg-arm64.zip ffmpeg -d /tmp/ffmpeg-arm64-extract
           mv /tmp/ffmpeg-arm64-extract/ffmpeg src-tauri/binaries/ffmpeg-aarch64-apple-darwin
           rm -rf /tmp/ffmpeg-arm64.zip /tmp/ffmpeg-arm64-extract
+          echo "${FFMPEG_MACOS_ARM64_BIN_SHA256}  src-tauri/binaries/ffmpeg-aarch64-apple-darwin" | shasum -a 256 -c -
           chmod +x src-tauri/binaries/ffmpeg-aarch64-apple-darwin
           file src-tauri/binaries/ffmpeg-aarch64-apple-darwin
-          TAURI_ENV_TARGET_TRIPLE=aarch64-apple-darwin node scripts/ensure-sidecar-perms.mjs --strict
+          TAURI_ENV_TARGET_TRIPLE=aarch64-apple-darwin npm run check:sidecars:strict
 
       - name: Build macOS Apple Silicon Tauri bundle
         env:

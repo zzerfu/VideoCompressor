@@ -1,3 +1,5 @@
+export type ThemeMode = "system" | "light" | "dark";
+
 export interface AppErrorPayload {
   code: string;
   message: string;
@@ -34,6 +36,8 @@ export interface VideoMetadata {
   fps: number;
   videoCodec: string;
   audioCodec: string | null;
+  audioStreamCount: number;
+  audioChannels: number | null;
   bitrateKbps: number | null;
 }
 
@@ -47,18 +51,16 @@ export type EncoderKind =
   | "libx265";
 
 export interface HardwareCapability {
-  preferredH264: EncoderKind;
+  preferredH264: EncoderKind | null;
   preferredHevc: EncoderKind | null;
   availableEncoders: EncoderKind[];
+  disabledEncoders: EncoderKind[];
   usingSoftwareFallback: boolean;
   probeSummary: string;
 }
 
 export type CompressionPresetId =
-  | "social"
-  | "balanced"
-  | "archive"
-  | "target_size";
+  "social" | "balanced" | "archive" | "target_size";
 
 export type VideoCodecChoice = "h264" | "hevc";
 
@@ -70,6 +72,8 @@ export interface CompressionOptions {
   preferHardware: boolean;
   outputDir: string | null;
   stripAudio: boolean;
+  keepAllAudioTracks: boolean;
+  downmixStereo: boolean;
 }
 
 export interface CompressionProgressEvent {
@@ -105,6 +109,7 @@ export interface EncodingPlanPreview {
   outputHeight: number;
   estimatedSizeMb: number | null;
   summary: string;
+  audioNote: string | null;
 }
 
 export interface CompressionResult {
@@ -140,6 +145,7 @@ export interface CompressionTask {
   encoderUsed: EncoderKind | null;
   usedFallback: boolean;
   fallbackNotice: string | null;
+  recoveredFromInterrupt?: boolean;
   metadata: VideoMetadata | null;
   result: CompressionResult | null;
   error: string | null;
@@ -160,7 +166,7 @@ export const PRESET_DESCRIPTIONS: PresetDescriptor[] = [
     title: "社交分享（高压缩比）",
     badge: "体积优先",
     description:
-      "适合微信、小红书、Discord 与网页快速传输，自动限制最大分辨率至 1080p 并优先小体积输出。",
+      "适合微信、小红书、网页与聊天软件快速分享，自动限制最大分辨率至 1080P 并优先小体积输出。",
     defaultMaxWidth: 1920,
   },
   {

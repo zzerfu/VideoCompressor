@@ -35,6 +35,9 @@ xattr -dr com.apple.quarantine src-tauri/binaries/ffmpeg-*
 # 检查各平台 sidecar 文件状态并自动修复 macOS/Unix 可执行权限
 npm run check:sidecars
 
+# 严格检查当前宿主机目标平台二进制是否已就位（注意：直接给 npm run check:sidecars 传 --strict 会被 npm 消费）
+npm run check:sidecars:strict
+
 # 严格检查全部 3 个平台二进制是否均已就位
 npm run check:sidecars:all
 ```

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VideoCompressor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.local.videocompressor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "VideoCompressor",
+        "title": "极简视频压缩",
         "width": 1160,
         "height": 760,
         "minWidth": 920,
@@ -29,14 +29,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": {
-          "allow": [
-            "$HOME/**/*",
-            "$DESKTOP/**/*",
-            "$DOCUMENT/**/*",
-            "$DOWNLOAD/**/*",
-            "$VIDEO/**/*",
-            "$TEMP/**/*"
-          ],
+          "allow": [],
           "requireLiteralLeadingDot": false
         }
       }
@@ -60,7 +53,16 @@
     },
     "windows": {
       "webviewInstallMode": {
-        "type": "skip"
+        "type": "offlineInstaller"
+      },
+      "nsis": {
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "zh-CN"
       }
     }
   }

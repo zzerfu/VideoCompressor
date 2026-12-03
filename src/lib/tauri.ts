@@ -54,8 +54,18 @@ export async function revealInFolder(path: string): Promise<void> {
   await invoke<void>("reveal_in_folder", { path });
 }
 
-export async function probeVideo(path: string): Promise<VideoMetadata> {
-  return invoke<VideoMetadata>("probe_video", { path });
+export async function probeVideo(
+  path: string,
+  taskId?: string,
+): Promise<VideoMetadata> {
+  return invoke<VideoMetadata>("probe_video", {
+    path,
+    taskId: taskId ?? null,
+  });
+}
+
+export async function cancelProbe(taskId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_probe", { taskId });
 }
 
 export async function detectHardwareEncoders(
@@ -93,8 +103,20 @@ export async function resumeCompression(taskId: string): Promise<void> {
   await invoke<void>("resume_compression", { taskId });
 }
 
-export async function cancelCompression(taskId: string): Promise<void> {
-  await invoke<void>("cancel_compression", { taskId });
+export async function cancelCompression(taskId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_compression", { taskId });
+}
+
+export async function checkFilesExist(paths: string[]): Promise<boolean[]> {
+  return invoke<boolean[]>("check_files_exist", { paths });
+}
+
+export async function getLogFilePath(): Promise<string | null> {
+  return invoke<string | null>("get_log_file_path");
+}
+
+export async function openLogFolder(): Promise<void> {
+  await invoke<void>("open_log_folder");
 }
 
 export async function pickVideoFiles(): Promise<string[]> {
@@ -184,25 +206,49 @@ export function formatFps(fps: number | null | undefined): string {
   if (fps === null || fps === undefined || !Number.isFinite(fps)) {
     return "—";
   }
-  return Number.isInteger(fps) ? `${fps} fps` : `${fps.toFixed(2)} fps`;
+  return Number.isInteger(fps) ? `${fps} 帧/秒` : `${fps.toFixed(2)} 帧/秒`;
+}
+
+export function formatAudioSummary(metadata: VideoMetadata): string {
+  const tracks = metadata.audioStreamCount ?? (metadata.audioCodec ? 1 : 0);
+  if (tracks === 0 && !metadata.audioCodec) {
+    return "未探测到音轨";
+  }
+  const parts: string[] = [];
+  if (metadata.audioCodec) {
+    parts.push(metadata.audioCodec.toUpperCase());
+  }
+  if (tracks > 1) {
+    parts.push(`${tracks} 音轨`);
+  }
+  if (metadata.audioChannels) {
+    if (metadata.audioChannels === 1) {
+      parts.push("单声道");
+    } else if (metadata.audioChannels === 2) {
+      parts.push("立体声");
+    } else {
+      parts.push(`${metadata.audioChannels} 声道`);
+    }
+  }
+  return parts.join(" · ");
 }
 
 export function formatEncoderLabel(encoder: EncoderKind | null): string {
   switch (encoder) {
     case "h264_videotoolbox":
-      return "VideoToolbox H.264 硬编";
+      return "苹果 VideoToolbox H.264 硬编";
     case "hevc_videotoolbox":
-      return "VideoToolbox HEVC 硬编";
+      return "苹果 VideoToolbox HEVC 硬编";
     case "h264_nvenc":
-      return "NVIDIA NVENC 硬编";
+      return "英伟达 NVENC 硬编";
     case "h264_qsv":
-      return "Intel QSV 硬编";
+      return "英特尔 QSV 硬编";
     case "h264_amf":
       return "AMD AMF 硬编";
     case "libx264":
-      return "libx264 软编";
+      return "CPU 软编 H.264";
     case "libx265":
-      return "libx265 软编";
+      return "CPU 软编 HEVC";
     default:
       return "待分配编码器";
   }
@@ -215,7 +261,9 @@ export function formatTauriError(err: unknown): string {
   if (err && typeof err === "object") {
     const payload = err as Partial<AppErrorPayload>;
     if (typeof payload.message === "string") {
-      return payload.code ? `[${payload.code}] ${payload.message}` : payload.message;
+      return payload.code
+        ? `[${payload.code}] ${payload.message}`
+        : payload.message;
     }
     if (err instanceof Error) {
       return err.message;

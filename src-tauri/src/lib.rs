@@ -1,10 +1,16 @@
 mod error;
 mod hardware;
+mod logger;
 mod models;
 mod preset;
 mod probe;
+mod process_control;
 mod sidecar;
+mod temp_registry;
 mod transcoder;
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
 use tauri_plugin_opener::OpenerExt;
@@ -15,6 +21,8 @@ use crate::models::{
     CompressionOptions, CompressionResult, EncodingPlanPreview, HardwareCapability, SidecarStatus,
     VideoMetadata,
 };
+use crate::probe::ProbeManager;
+use crate::temp_registry::TempFileRegistry;
 use crate::transcoder::TranscodeManager;
 
 /// Returns the current FFmpeg sidecar readiness and all 3 cross-platform binary statuses.
@@ -49,14 +57,29 @@ fn reveal_in_folder(app: tauri::AppHandle, path: String) -> Result<(), AppError>
     Ok(())
 }
 
-/// Probes video metadata via `ffmpeg -i <input>` (no `ffprobe`) and permits asset protocol access.
+/// Probes video metadata via `ffmpeg -i <input>` (no `ffprobe`) with cancellation support.
 #[tauri::command]
-async fn probe_video(app: tauri::AppHandle, path: String) -> Result<VideoMetadata, AppError> {
-    let metadata = probe::probe_video_file(&path).await?;
+async fn probe_video(
+    app: tauri::AppHandle,
+    probe_manager: tauri::State<'_, ProbeManager>,
+    task_id: Option<String>,
+    path: String,
+) -> Result<VideoMetadata, AppError> {
+    let metadata =
+        probe::probe_video_file_cancellable(&probe_manager, task_id.as_deref(), &path).await?;
     if let Err(err) = app.asset_protocol_scope().allow_file(&metadata.path) {
-        eprintln!("授权源视频至 Asset Protocol 失败: {err}");
+        logger::warn("probe", format!("授权源视频至 Asset Protocol 失败: {err}"));
     }
     Ok(metadata)
+}
+
+/// Cancels an active metadata probe process immediately.
+#[tauri::command]
+async fn cancel_probe(
+    probe_manager: tauri::State<'_, ProbeManager>,
+    task_id: String,
+) -> Result<bool, AppError> {
+    Ok(probe_manager.cancel_probe(&task_id).await)
 }
 
 /// Detects cross-platform hardware acceleration encoders with automatic CPU fallback.
@@ -76,7 +99,7 @@ async fn preview_compression_plan(
     options: CompressionOptions,
 ) -> Result<EncodingPlanPreview, AppError> {
     let capability = cache.get_or_probe(false).await?;
-    let encoder = hardware::select_encoder(&capability, options.codec, options.prefer_hardware);
+    let encoder = hardware::select_encoder(&capability, options.codec, options.prefer_hardware)?;
     Ok(preset::build_encoding_plan(&metadata, &options, encoder).to_preview())
 }
 
@@ -91,71 +114,138 @@ async fn start_compression(
     metadata: VideoMetadata,
     options: CompressionOptions,
 ) -> Result<CompressionResult, AppError> {
-    let capability = cache.get_or_probe(false).await?;
     manager
-        .run_task(&app, &capability, &task_id, &input_path, &metadata, &options)
+        .run_task(&app, &cache, &task_id, &input_path, &metadata, &options)
         .await
 }
 
 /// Pauses an active FFmpeg child process.
 #[tauri::command]
-fn pause_compression(
+async fn pause_compression(
     app: tauri::AppHandle,
     manager: tauri::State<'_, TranscodeManager>,
     task_id: String,
 ) -> Result<(), AppError> {
-    manager.pause_task(&app, &task_id)
+    manager.pause_task(&app, &task_id).await
 }
 
 /// Resumes a paused FFmpeg child process.
 #[tauri::command]
-fn resume_compression(
+async fn resume_compression(
     app: tauri::AppHandle,
     manager: tauri::State<'_, TranscodeManager>,
     task_id: String,
 ) -> Result<(), AppError> {
-    manager.resume_task(&app, &task_id)
+    manager.resume_task(&app, &task_id).await
 }
 
-/// Cancels an active FFmpeg child process and deletes its residual temporary file.
+/// Cancels an active FFmpeg child process, waits for handle release, and deletes temp file.
 #[tauri::command]
-fn cancel_compression(
+async fn cancel_compression(
     app: tauri::AppHandle,
     manager: tauri::State<'_, TranscodeManager>,
     task_id: String,
-) -> Result<(), AppError> {
-    manager.cancel_task(&app, &task_id)
+) -> Result<bool, AppError> {
+    manager.cancel_task(&app, &task_id).await
+}
+
+/// Checks file existence for persisted queue recovery and re-authorizes existing files for `convertFileSrc`.
+#[tauri::command]
+fn check_files_exist(app: tauri::AppHandle, paths: Vec<String>) -> Vec<bool> {
+    paths
+        .into_iter()
+        .map(|raw| match sidecar::validate_existing_file(&raw) {
+            Ok(valid) => {
+                let _ = app.asset_protocol_scope().allow_file(&valid);
+                true
+            }
+            Err(_) => false,
+        })
+        .collect()
+}
+
+/// Returns the active application log file path (`app.log`).
+#[tauri::command]
+fn get_log_file_path() -> Option<String> {
+    logger::log_file_path().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Opens or reveals the active application log file in the system file manager.
+#[tauri::command]
+fn open_log_folder(app: tauri::AppHandle) -> Result<(), AppError> {
+    let Some(log_path) = logger::log_file_path() else {
+        return Err(AppError::Opener {
+            message: String::from("日志系统尚未初始化"),
+        });
+    };
+
+    let target = if log_path.exists() {
+        log_path
+    } else if let Some(parent) = log_path.parent() {
+        parent.to_path_buf()
+    } else {
+        log_path
+    };
+
+    app.opener()
+        .reveal_item_in_dir(&target)
+        .map_err(|err| AppError::Opener {
+            message: err.to_string(),
+        })?;
+
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(HardwareProbeCache::default())
-        .manage(TranscodeManager::default())
+        .manage(ProbeManager::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let log_dir: PathBuf = app
+                .path()
+                .app_log_dir()
+                .or_else(|_| app.path().app_local_data_dir().map(|d| d.join("logs")))
+                .unwrap_or_else(|_| std::env::temp_dir().join("VideoCompressor").join("logs"));
+            logger::init(log_dir);
+            logger::install_panic_hook();
+
+            let data_dir: PathBuf = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("VideoCompressor"));
+            let temp_registry = Arc::new(TempFileRegistry::init(data_dir));
+            temp_registry.cleanup_orphaned_on_startup();
+
+            app.manage(TranscodeManager::new(temp_registry));
+            logger::info("app", "VideoCompressor 初始化完成");
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_sidecar_status,
             allow_asset_file,
             reveal_in_folder,
             probe_video,
+            cancel_probe,
             detect_hardware_encoders,
             preview_compression_plan,
             start_compression,
             pause_compression,
             resume_compression,
-            cancel_compression
+            cancel_compression,
+            check_files_exist,
+            get_log_file_path,
+            open_log_folder
         ])
         .build(tauri::generate_context!())
         .expect("error while building VideoCompressor application");
 
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
-            app_handle
-                .state::<TranscodeManager>()
-                .terminate_all_sync();
+            app_handle.state::<ProbeManager>().terminate_all_sync();
+            app_handle.state::<TranscodeManager>().terminate_all_sync();
         }
         _ => {}
     });

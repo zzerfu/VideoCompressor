@@ -1,16 +1,23 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @layer base {
   :root {
-    color-scheme: dark;
+    --app-bg: #f4f4f5;
+    --app-fg: #18181b;
+    --scrollbar-track: #f4f4f5;
+    --scrollbar-thumb: #d4d4d8;
+    --scrollbar-thumb-hover: #a1a1aa;
+    color-scheme: light dark;
     font-family:
+      "PingFang SC",
+      "Hiragino Sans GB",
+      "Microsoft YaHei",
+      "Segoe UI",
       "Inter",
       -apple-system,
       BlinkMacSystemFont,
-      "PingFang SC",
-      "Hiragino Sans GB",
-      "Segoe UI",
-      "Microsoft YaHei",
       sans-serif;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
@@ -18,12 +25,40 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light) {
+      --app-bg: #09090b;
+      --app-fg: #f4f4f5;
+      --scrollbar-track: #09090b;
+      --scrollbar-thumb: #27272a;
+      --scrollbar-thumb-hover: #3f3f46;
+    }
+  }
+
+  :root.light {
+    --app-bg: #f4f4f5;
+    --app-fg: #18181b;
+    --scrollbar-track: #f4f4f5;
+    --scrollbar-thumb: #d4d4d8;
+    --scrollbar-thumb-hover: #a1a1aa;
+    color-scheme: light;
+  }
+
+  :root.dark {
+    --app-bg: #09090b;
+    --app-fg: #f4f4f5;
+    --scrollbar-track: #09090b;
+    --scrollbar-thumb: #27272a;
+    --scrollbar-thumb-hover: #3f3f46;
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
     min-height: 100%;
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--app-bg);
+    color: var(--app-fg);
   }
 
   body {
@@ -36,15 +71,15 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: #09090b;
+    background: var(--scrollbar-track);
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #27272a;
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #3f3f46;
+    background: var(--scrollbar-thumb-hover);
   }
 }
