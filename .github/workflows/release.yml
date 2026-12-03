@@ -1,0 +1,235 @@
+name: Multi-Platform Release Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Target GitHub Release tag"
+        required: true
+        default: "v0.1.0"
+        type: string
+      build_windows:
+        description: "Build Windows x64 installer (NSIS + MSI)"
+        required: true
+        default: true
+        type: boolean
+      build_macos_intel:
+        description: "Build macOS Intel (x86_64) DMG"
+        required: true
+        default: false
+        type: boolean
+      build_macos_arm64:
+        description: "Build macOS Apple Silicon (aarch64) DMG"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure target GitHub Release exists
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "${{ github.sha }}" --title "VideoCompressor $TAG" --generate-notes
+          fi
+
+  build-windows:
+    needs: prepare-release
+    if: github.event_name == 'push' || inputs.build_windows == true
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download static Windows x64 FFmpeg sidecar (no ffprobe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
+          $zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-win64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-win64-extract"
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+
+          curl.exe -fL --retry 3 "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -o $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          if (-not $ffmpegExe) {
+            throw "ffmpeg.exe not found inside downloaded archive"
+          }
+
+          $targetBin = "src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe"
+          Copy-Item -Path $ffmpegExe.FullName -Destination $targetBin -Force
+          Remove-Item -Force $zipPath
+          Remove-Item -Recurse -Force $extractDir
+
+          node scripts/ensure-sidecar-perms.mjs --strict
+          & $targetBin -version | Select-Object -First 3
+
+      - name: Run Rust unit tests on Windows
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Windows Tauri bundles (NSIS + MSI)
+        env:
+          TAURI_ENV_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: npm run tauri build
+
+      - name: Upload Windows installers to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assets = @()
+          $assets += Get-ChildItem -Path "src-tauri\target\release\bundle\nsis\*.exe" | ForEach-Object { $_.FullName }
+          $assets += Get-ChildItem -Path "src-tauri\target\release\bundle\msi\*.msi" | ForEach-Object { $_.FullName }
+          if ($assets.Count -eq 0) {
+            throw "No Windows installer artifacts found"
+          }
+          gh release upload $env:RELEASE_TAG @assets --clobber
+
+  build-macos-intel:
+    needs: prepare-release
+    if: github.event_name == 'push' || inputs.build_macos_intel == true
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain (x86_64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download static macOS Intel FFmpeg sidecar (no ffprobe)
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/binaries
+          curl -fL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip" -o /tmp/ffmpeg-x64.zip
+          unzip -o -j /tmp/ffmpeg-x64.zip ffmpeg -d /tmp/ffmpeg-x64-extract
+          mv /tmp/ffmpeg-x64-extract/ffmpeg src-tauri/binaries/ffmpeg-x86_64-apple-darwin
+          rm -rf /tmp/ffmpeg-x64.zip /tmp/ffmpeg-x64-extract
+          chmod +x src-tauri/binaries/ffmpeg-x86_64-apple-darwin
+          file src-tauri/binaries/ffmpeg-x86_64-apple-darwin
+          TAURI_ENV_TARGET_TRIPLE=x86_64-apple-darwin node scripts/ensure-sidecar-perms.mjs --strict
+
+      - name: Build macOS Intel Tauri bundle
+        env:
+          TAURI_ENV_TARGET_TRIPLE: x86_64-apple-darwin
+        run: npm run tauri build -- --target x86_64-apple-darwin
+
+      - name: Upload macOS Intel DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg --clobber
+
+  build-macos-arm64:
+    needs: prepare-release
+    if: github.event_name == 'push' || inputs.build_macos_arm64 == true
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download static macOS Apple Silicon FFmpeg sidecar (no ffprobe)
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/binaries
+          curl -fL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg-arm64.zip
+          unzip -o -j /tmp/ffmpeg-arm64.zip ffmpeg -d /tmp/ffmpeg-arm64-extract
+          mv /tmp/ffmpeg-arm64-extract/ffmpeg src-tauri/binaries/ffmpeg-aarch64-apple-darwin
+          rm -rf /tmp/ffmpeg-arm64.zip /tmp/ffmpeg-arm64-extract
+          chmod +x src-tauri/binaries/ffmpeg-aarch64-apple-darwin
+          file src-tauri/binaries/ffmpeg-aarch64-apple-darwin
+          TAURI_ENV_TARGET_TRIPLE=aarch64-apple-darwin node scripts/ensure-sidecar-perms.mjs --strict
+
+      - name: Build macOS Apple Silicon Tauri bundle
+        env:
+          TAURI_ENV_TARGET_TRIPLE: aarch64-apple-darwin
+        run: npm run tauri build -- --target aarch64-apple-darwin
+
+      - name: Upload macOS Apple Silicon DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg --clobber
