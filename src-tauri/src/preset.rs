@@ -256,8 +256,9 @@ pub fn build_encoding_plan(
 
     let (output_width, output_height) =
         compute_output_dimensions(metadata.width, metadata.height, effective_max_width);
+    let downscale_requested = effective_max_width.is_some_and(|cap| cap < metadata.width);
 
-    if output_width < metadata.width {
+    if downscale_requested && output_width < metadata.width {
         post_input_args.push(String::from("-vf"));
         post_input_args.push(format!("scale={output_width}:-2:flags=lanczos"));
     } else if metadata.width % 2 != 0 || metadata.height % 2 != 0 {

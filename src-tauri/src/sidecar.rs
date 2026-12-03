@@ -148,6 +148,7 @@ pub fn resolve_ffmpeg_path() -> Result<PathBuf, AppError> {
 /// On Windows, applies `CREATE_NO_WINDOW` (`0x08000000`) to suppress CMD console popups.
 pub fn build_std_ffmpeg_command() -> Result<std::process::Command, AppError> {
     let ffmpeg_path = resolve_ffmpeg_path()?;
+    #[allow(unused_mut)]
     let mut cmd = std::process::Command::new(ffmpeg_path);
 
     #[cfg(target_os = "windows")]
