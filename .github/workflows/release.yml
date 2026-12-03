@@ -95,6 +95,8 @@ jobs:
 
       - name: Setup Rust pinned toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -139,6 +141,9 @@ jobs:
           npm run check:sidecars:strict
           & $targetBin -version | Select-Object -First 3
 
+      - name: Build frontend before Rust tests
+        run: npm run build
+
       - name: Run Rust unit tests on Windows
         working-directory: src-tauri
         run: cargo test
@@ -180,6 +185,7 @@ jobs:
       - name: Setup Rust pinned toolchain (x86_64-apple-darwin)
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           targets: x86_64-apple-darwin
 
       - name: Rust cache
@@ -239,6 +245,7 @@ jobs:
       - name: Setup Rust pinned toolchain (aarch64-apple-darwin)
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           targets: aarch64-apple-darwin
 
       - name: Rust cache
