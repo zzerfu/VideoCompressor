@@ -79,19 +79,17 @@ fn is_file_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() || meta.len() == 0 {
-        return false;
-    }
+    let is_non_empty_file = meta.is_file() && meta.len() > 0;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        is_non_empty_file && (meta.permissions().mode() & 0o111) != 0
     }
 
     #[cfg(not(unix))]
     {
-        true
+        is_non_empty_file
     }
 }
 

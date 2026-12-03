@@ -14,11 +14,11 @@ mod webview2_check {
 
     use super::is_valid_webview2_version;
 
-    type HKEY = *mut c_void;
-    type HWND = *mut c_void;
+    type Hkey = *mut c_void;
+    type Hwnd = *mut c_void;
 
-    const HKEY_CURRENT_USER: HKEY = 0x8000_0001_usize as HKEY;
-    const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002_usize as HKEY;
+    const HKEY_CURRENT_USER: Hkey = 0x8000_0001_usize as Hkey;
+    const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002_usize as Hkey;
     const KEY_READ: u32 = 0x0002_0019;
     const KEY_WOW64_32KEY: u32 = 0x0200;
     const REG_SZ: u32 = 1;
@@ -33,27 +33,27 @@ mod webview2_check {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn RegOpenKeyExW(
-            h_key: HKEY,
+            h_key: Hkey,
             lp_sub_key: *const u16,
             ul_options: u32,
             sam_desired: u32,
-            phk_result: *mut HKEY,
+            phk_result: *mut Hkey,
         ) -> i32;
         fn RegQueryValueExW(
-            h_key: HKEY,
+            h_key: Hkey,
             lp_value_name: *const u16,
             lp_reserved: *mut u32,
             lp_type: *mut u32,
             lp_data: *mut u8,
             lpcb_data: *mut u32,
         ) -> i32;
-        fn RegCloseKey(h_key: HKEY) -> i32;
+        fn RegCloseKey(h_key: Hkey) -> i32;
     }
 
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(
-            h_wnd: HWND,
+            h_wnd: Hwnd,
             lp_text: *const u16,
             lp_caption: *const u16,
             u_type: u32,
@@ -64,10 +64,10 @@ mod webview2_check {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn read_registry_pv(root: HKEY, subkey: &str, access: u32) -> Option<String> {
+    fn read_registry_pv(root: Hkey, subkey: &str, access: u32) -> Option<String> {
         let wide_subkey = to_wide_null(subkey);
         let wide_value = to_wide_null("pv");
-        let mut hkey: HKEY = core::ptr::null_mut();
+        let mut hkey: Hkey = core::ptr::null_mut();
 
         // SAFETY: Registry handle is opened, queried cleanly into stack buffer, and closed before return.
         unsafe {
@@ -85,7 +85,7 @@ mod webview2_check {
                 wide_value.as_ptr(),
                 core::ptr::null_mut(),
                 &mut value_type,
-                buf.as_mut_ptr() as *mut u8,
+                buf.as_mut_ptr().cast::<u8>(),
                 &mut byte_len,
             );
             let _ = RegCloseKey(hkey);
@@ -124,10 +124,10 @@ mod webview2_check {
         ];
 
         for (root, subkey, access) in candidates {
-            if let Some(pv) = read_registry_pv(root, subkey, access) {
-                if is_valid_webview2_version(&pv) {
-                    return true;
-                }
+            if read_registry_pv(root, subkey, access)
+                .is_some_and(|pv| is_valid_webview2_version(&pv))
+            {
+                return true;
             }
         }
 
