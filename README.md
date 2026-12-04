@@ -35,7 +35,7 @@
 ## 核心特性 (Features)
 
 - **100% 纯本地与离线可用（Air-gapped Ready）**  
-  零视频上传、零云端转码、零遥测上报、零启动联网检查更新。全平台静态编译 `ffmpeg` 二进制通过 Tauri Sidecar (`externalBin`) 随安装包分发，Windows 安装包启用 `webviewInstallMode: offlineInstaller` 并附带启动期 WebView2 运行时检测提示，确保彻底离线可用。
+  零视频上传、零云端转码、零遥测上报、零启动联网检查更新。全平台静态编译 `ffmpeg` 二进制通过 Tauri Sidecar (`externalBin`) 随安装包分发，Windows 安装包启用 `webviewInstallMode: skip` 保持轻量体积（直接复用系统自带 WebView2），并附带启动期 WebView2 注册表检测与缺失提示弹窗。
 - **极简包体积：不打包 `ffprobe`**  
   通过执行 `ffmpeg -hide_banner -i <input>` 并以正则解析 `stderr` 输出，直接提取视频时长（微秒级）、真实显示分辨率（自动识别 `displaymatrix` / `rotate` 90°/270° 旋转竖屏视频）、帧率（`fps` / `tbr`）、码率与音视频编码，大幅缩减安装包体积。
 - **跨平台 GPU 硬件加速与无感软编回退**  

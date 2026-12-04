@@ -142,8 +142,8 @@ mod webview2_check {
         let title = to_wide_null("极简视频压缩 缺少运行环境");
         let message = to_wide_null(
             "未检测到 Microsoft Edge WebView2 运行时。\n\n\
-             请重新运行官方完整版离线安装包（内置 WebView2 运行时），\n\
-             或手动安装 Microsoft Edge WebView2 独立运行时后再启动本程序。",
+             Windows 11 及多数 Windows 10 系统已内置该组件；如当前系统缺失，\n\
+             请先安装 Microsoft Edge WebView2 运行时后再重新启动本程序。",
         );
 
         // SAFETY: Null-terminated UTF-16 pointers stay valid for the synchronous MessageBoxW call.
